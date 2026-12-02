@@ -343,17 +343,19 @@ The following endpoints describe the intended API contract. Verify the actual ro
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/api/health` | Check backend availability |
-| POST | `/api/analyze` | Upload an image and request analysis |
+| POST | `/api/analysis` | Upload an image, run the model and Grad-CAM |
 | GET | `/api/reviews` | Retrieve review history |
 | POST | `/api/reviews` | Record a review decision |
-| POST | `/api/dicom/analyze` | Process a DICOM upload |
+| POST | `/api/dicom/convert` | Convert a DICOM upload to PNG (then analyze it) |
+| GET | `/api/analysis/heatmaps/{filename}` | Download a generated Grad-CAM heatmap |
+| GET | `/api/health/model-status` | Model name, device and whether it is loaded |
 
 ### Image Analysis
 
 Example request:
 
 ```bash
-curl -X POST "http://127.0.0.1:8000/api/analyze" \
+curl -X POST "http://127.0.0.1:8000/api/analysis" \
   -F "file=@sample_xray.png"
 ```
 
@@ -369,7 +371,7 @@ Example response schema:
   "model_name": "selected-model",
   "prediction": "actual-model-output",
   "confidence": 0.0,
-  "heatmap_url": "/api/studies/generated-study-id/heatmap"
+  "heatmap_url": "/api/analysis/heatmaps/<generated-file>.png"
 }
 ```
 
@@ -569,3 +571,11 @@ Large model weights and datasets should be linked or documented when redistribut
 ---
 
 **Disclaimer:** This software is provided for educational and research purposes only. It is not a medical device and must not be used for clinical diagnosis or treatment decisions.
+
+## Verified status (this repository snapshot)
+
+- Backend: `pytest -v` — 63 tests pass (health, validation, inference, Grad-CAM, reviews/persistence, DICOM).
+- Live run with the real pretrained model (`densenet121-res224-all` from TorchXRayVision): upload → prediction → heatmap → review saved, all succeeded.
+- Frontend: `npm run build` succeeds. Grad-CAM, DICOM conversion and review flow are wired to the backend.
+- The first analysis downloads the model weights (needs internet once) and can be slow.
+- Orthanc/DICOMweb, authentication and fine-tuning remain future work.
