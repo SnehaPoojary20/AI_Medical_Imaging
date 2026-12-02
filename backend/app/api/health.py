@@ -1,19 +1,21 @@
 from fastapi import APIRouter
 
-from app.ml.model_loader import MODEL_NAME, MODEL_PATH
-
+from app.config import XRV_WEIGHTS
+from app.ml.model_loader import DEVICE, MODEL_NAME, is_model_loaded
 
 router = APIRouter(prefix="/api/health", tags=["Health"])
 
 
 @router.get("/model-status")
 def model_status():
-    """Report whether the configured model checkpoint file exists."""
+    """Report model details and whether it is loaded in memory.
 
-    available = MODEL_PATH.is_file()
-
+    The model is loaded lazily on the first analysis request, so
+    ``loaded`` is ``false`` until then. This endpoint never triggers a load.
+    """
     return {
         "model_name": MODEL_NAME,
-        "checkpoint_available": available,
-        "status": "available" if available else "not_configured",
+        "weights": XRV_WEIGHTS,
+        "device": str(DEVICE),
+        "loaded": is_model_loaded(),
     }

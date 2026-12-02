@@ -1,93 +1,78 @@
-from pathlib import Path
+"""Loading of the pretrained chest X-ray model.
+
+The model is the DenseNet-121 from the TorchXRayVision project
+(https://github.com/mlmed/torchxrayvision). It is a *research* model trained
+on several public chest X-ray datasets and outputs 18 independent
+(multi-label) pathology scores. The weights are downloaded automatically the
+first time the model is loaded and cached in ``~/.torchxrayvision``.
+"""
+
+import logging
+import threading
 
 import torch
+import torch.nn.functional as F
 from torch import nn
-from torchvision import models
 
-from app.config import BACKEND_DIR
+from app.config import XRV_WEIGHTS
 
+logger = logging.getLogger(__name__)
 
-# Configure this path to your trained medical-image model weights.
-MODEL_PATH = Path(BACKEND_DIR) / "models" / "densenet121_medical.pth"
-
-# Change this to match the output classes of your trained model.
-# This default is only an example for a binary classifier.
-NUM_CLASSES = 2
-
-MODEL_NAME = "DenseNet-121"
-DEVICE = torch.device(
-    "cuda" if torch.cuda.is_available() else "cpu"
-)
+MODEL_NAME = f"TorchXRayVision DenseNet-121 ({XRV_WEIGHTS})"
+IMAGE_SIZE = 224
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def build_model(num_classes: int = NUM_CLASSES) -> nn.Module:
-    """Create a DenseNet-121 architecture for the configured classes."""
-    model = models.densenet121(weights=None)
-
-    input_features = model.classifier.in_features
-    model.classifier = nn.Linear(input_features, num_classes)
-
-    return model
+class ModelUnavailableError(RuntimeError):
+    """Raised when the pretrained model cannot be loaded."""
 
 
-def load_model(
-    model_path: str | Path = MODEL_PATH,
-) -> nn.Module:
-    """Load trained model weights and return an inference-ready model."""
-    path = Path(model_path)
+_model: nn.Module | None = None
+_lock = threading.Lock()
 
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"Trained model weights were not found at: {path}. "
-            "Place compatible medical-image weights at this path."
-        )
 
-    model = build_model()
-
+def load_model() -> nn.Module:
+    """Download (if needed) and load the pretrained model."""
     try:
-        checkpoint = torch.load(
-            path,
-            map_location=DEVICE,
-            weights_only=True,
-        )
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise RuntimeError(
-            f"Could not load model weights from {path}."
-        ) from exc
+        import torchxrayvision as xrv
 
-    # Support either a raw state dictionary or a checkpoint dictionary.
-    if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
-        state_dict = checkpoint["state_dict"]
-    elif isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-        state_dict = checkpoint["model_state_dict"]
-    else:
-        state_dict = checkpoint
-
-    if not isinstance(state_dict, dict):
-        raise RuntimeError("The model checkpoint has an invalid format.")
-
-    # Handle checkpoints saved from torch.nn.DataParallel.
-    state_dict = {
-        key.removeprefix("module."): value
-        for key, value in state_dict.items()
-    }
-
-    try:
-        model.load_state_dict(state_dict, strict=True)
-    except RuntimeError as exc:
-        raise RuntimeError(
-            "The checkpoint does not match the configured DenseNet-121 "
-            "architecture or number of classes. Check the model training "
-            "configuration and NUM_CLASSES."
+        model = xrv.models.DenseNet(weights=XRV_WEIGHTS)
+    except Exception as exc:  # network failure, missing package, bad name...
+        logger.exception("Could not load pretrained model")
+        raise ModelUnavailableError(
+            "The pretrained model could not be loaded. Check that "
+            "'torchxrayvision' is installed and that the weights can be "
+            "downloaded (internet access to github.com is needed once)."
         ) from exc
 
     model.to(DEVICE)
     model.eval()
-
     return model
 
 
+def get_model() -> nn.Module:
+    """Return the shared model, loading it on first use (thread-safe)."""
+    global _model
 
-          
+    if _model is None:
+        with _lock:
+            if _model is None:
+                _model = load_model()
+    return _model
 
-   
+
+def is_model_loaded() -> bool:
+    """Whether the model has already been loaded into memory."""
+    return _model is not None
+
+
+def forward_logits(model: nn.Module, tensor: torch.Tensor) -> torch.Tensor:
+    """Run the network and return raw logits (before the sigmoid).
+
+    TorchXRayVision's own ``forward`` applies a sigmoid and threshold
+    normalisation. Grad-CAM needs the raw logit of one class, so the same
+    layers are applied here without those post-processing steps.
+    """
+    features = model.features(tensor)
+    pooled = F.adaptive_avg_pool2d(torch.relu(features), (1, 1)).flatten(1)
+    return model.classifier(pooled)

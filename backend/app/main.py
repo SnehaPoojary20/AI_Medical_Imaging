@@ -1,24 +1,24 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import (
-    APP_NAME,
-    APP_VERSION,
-    FRONTEND_ORIGIN,
-)
+from app.api.analysis import router as analysis_router
+from app.api.dicom import router as dicom_router
+from app.api.health import router as health_router
+from app.api.reviews import router as reviews_router
+from app.config import APP_NAME, APP_VERSION, FRONTEND_ORIGINS, OUTPUT_DIR
 from app.database import init_db
+from app.schemas import HealthResponse
 
-from app.routes.analysis import router as analysis_router
-from app.routes.reviews import router as reviews_router
-from app.routes.dicom import router as dicom_router
-from app.routes.health import router as health_router
+logging.basicConfig(level=logging.INFO)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize application resources at startup."""
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
     yield
 
@@ -33,18 +33,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        FRONTEND_ORIGIN,
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=FRONTEND_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
-
 
 app.include_router(analysis_router)
 app.include_router(reviews_router)
@@ -62,11 +57,11 @@ def root():
     }
 
 
-@app.get("/api/health", tags=["Health"])
+@app.get("/api/health", response_model=HealthResponse, tags=["Health"])
 def health_check():
     """Check whether the API is responding."""
-    return {
-        "status": "ok",
-        "app_name": APP_NAME,
-        "version": APP_VERSION,
-    }
+    return HealthResponse(
+        status="ok",
+        app_name=APP_NAME,
+        version=APP_VERSION,
+    )

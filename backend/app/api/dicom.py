@@ -1,11 +1,14 @@
+import logging
 from io import BytesIO
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from app.config import MAX_UPLOAD_SIZE_MB
 from app.services.dicom_service import convert_dicom_to_png
 
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/dicom", tags=["DICOM"])
 
@@ -26,19 +29,16 @@ async def convert_dicom(file: UploadFile = File(...)):
             )
 
         if not file.filename:
-            raise HTTPException(
-                status_code=400,
-                detail="A filename is required.",
-            )
+            raise HTTPException(status_code=400, detail="A filename is required.")
 
-        png_bytes = convert_dicom_to_png(file.filename, content)
+        png_bytes = await run_in_threadpool(
+            convert_dicom_to_png, file.filename, content
+        )
 
         return StreamingResponse(
             BytesIO(png_bytes),
             media_type="image/png",
-            headers={
-                "Content-Disposition": 'inline; filename="converted.png"'
-            },
+            headers={"Content-Disposition": 'inline; filename="converted.png"'},
         )
 
     except HTTPException:
@@ -46,6 +46,7 @@ async def convert_dicom(file: UploadFile = File(...)):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("DICOM conversion failed")
         raise HTTPException(
             status_code=500,
             detail="DICOM conversion failed. Check the backend logs.",
